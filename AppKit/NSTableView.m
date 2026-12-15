@@ -731,35 +731,46 @@ static CGFloat rowHeightAtIndex(NSTableView *self, NSInteger index) {
     return rect;
 }
 
+// The width of a row: the space taken by the shown columns. A rect or point beyond it (or before 0) is on no row.
+- (CGFloat) _widthOfRows {
+    CGFloat width = 0.;
+    NSInteger i, count = [_tableColumns count];
+
+    for (i = 0; i < count; i++)
+        width += [self _spaceTakenByColumn: [_tableColumns objectAtIndex: i]];
+    return width;
+}
+
+// The rows from the one holding max(top, 0) to the one holding max(bottom - 1 pt, 0), clamped to the last row,
+// on the row pitch of rectOfRow: (with the intercell spacing); length 0 if that row comes before the first one.
+// None for an empty rect, one left or right of the rows, one ending at or above 0, or one starting past the rows.
+// Observed on macOS 26.7.3 (tests/appkit-tableview-rows-in-rect.m, spacing 0 and 3x2): zero-height rects inside a
+// row, at a row edge or above the table give {0, 0}; rects left of 0 or from the row width on give {0, 0}.
+// A row counts once the rect reaches 1 pt into it (macOS 26.1 probes p13, p15: 0.5 pt excludes, 1.0 pt includes).
 - (NSRange) rowsInRect: (NSRect) rect {
-    NSRange range = NSMakeRange(0, 0);
     NSInteger numberOfRows = [self numberOfRows];
-    NSInteger i;
-    CGFloat height = 0.;
+    NSInteger i, first = -1, last = -1;
+    CGFloat top = 0., maxY = rect.origin.y + rect.size.height;
+    CGFloat firstY = MAX(rect.origin.y, 0.), lastY = MAX(maxY - 1., 0.);
+
+    if (NSIsEmptyRect(rect) || maxY <= 0. || NSMaxX(rect) <= 0. || rect.origin.x >= [self _widthOfRows])
+        return NSMakeRange(0, 0);
 
     for (i = 0; i < numberOfRows; i++) {
-        if (height + rowHeightAtIndex(self, i) + _intercellSpacing.height >
-            rect.origin.y)
+        top += rowHeightAtIndex(self, i) + _intercellSpacing.height;
+        if (first < 0 && firstY < top)
+            first = i;
+        if (last < 0 && lastY < top)
+            last = i;
+        if (first >= 0 && last >= 0)
             break;
-        else
-            height += rowHeightAtIndex(self, i) + _intercellSpacing.height;
-    }
-    if (i < numberOfRows) {
-        range.location = i;
-
-        for (; i < numberOfRows; i++) {
-            if (height > rect.origin.y + rect.size.height)
-                break;
-            else
-                height += rowHeightAtIndex(self, i) + _intercellSpacing.height;
-        }
-        if (i < numberOfRows)
-            range.length = i - range.location + 1;
-        else
-            range.length = numberOfRows - range.location;
     }
 
-    return range; // returns 0,0 if not found, not NSNotFound
+    if (first < 0)
+        return NSMakeRange(0, 0); // returns 0,0 if not found, not NSNotFound
+    if (last < 0)
+        last = numberOfRows - 1;
+    return NSMakeRange(first, MAX(last - first + 1, 0));
 }
 
 // The columns that the rect touches, as one range: it starts at the first column that is not hidden and ends
@@ -799,14 +810,24 @@ static CGFloat rowHeightAtIndex(NSTableView *self, NSInteger index) {
 }
 
 - (NSInteger) rowAtPoint: (NSPoint) point {
-    NSInteger row = -1;
-    NSRange range;
+    NSInteger numberOfRows;
+    NSInteger i;
+    CGFloat height;
 
-    range = [self rowsInRect: NSMakeRect(point.x, point.y, 0., 0.)];
-    if (range.length != 0)
-        row = range.location;
+    // macOS: the row rects span the whole width of the shown columns, the half-open way as in y (x of the width
+    // itself is on no row)
+    if (point.y < 0.0 || point.x < 0.0 || point.x >= [self _widthOfRows])
+        return -1;
 
-    return row;
+    numberOfRows = [self numberOfRows];
+    height = 0.;
+    for (i = 0; i < numberOfRows; i++) {
+        height += rowHeightAtIndex(self, i) + _intercellSpacing.height;
+        if (point.y < height)
+            return i;
+    }
+
+    return -1;
 }
 
 - (NSInteger) columnAtPoint: (NSPoint) point {
@@ -1297,7 +1318,9 @@ static CGFloat rowHeightAtIndex(NSTableView *self, NSInteger index) {
     [NS_EXTRA(NSTableView, self)->_selectedRowIndexes release];
     NS_EXTRA(NSTableView, self)->_selectedRowIndexes = value;
 
-    if ([NS_EXTRA(NSTableView, self)->_selectedRowIndexes count] == 0 && !NS_EXTRA(NSTableView, self)->_allowsEmptySelection) {
+    if ([NS_EXTRA(NSTableView, self)->_selectedRowIndexes count] == 0 &&
+        !NS_EXTRA(NSTableView, self)->_allowsEmptySelection &&
+        [self numberOfRows] > 0) {
         [NS_EXTRA(NSTableView, self)->_selectedRowIndexes release];
         NS_EXTRA(NSTableView, self)->_selectedRowIndexes = [[NSIndexSet alloc] initWithIndex: 0];
     }
@@ -1596,6 +1619,11 @@ static CGFloat rowHeightAtIndex(NSTableView *self, NSInteger index) {
                     format: @"Failed to allocate row heights for %ld rows.",
                             (long) numberOfRows];
     NS_EXTRA(NSTableView, self)->_rowHeights = resized;
+    // The cache holds one height for every row; rows it did not hold before start at the standard height (the cache
+    // count was never raised, so rowHeightAtIndex() ignored the heights the delegate gave).
+    for (NSInteger i = NS_EXTRA(NSTableView, self)->_rowHeightsCount; i < numberOfRows; i++)
+        NS_EXTRA(NSTableView, self)->_rowHeights[i] = [self _effectiveRowHeight];
+    NS_EXTRA(NSTableView, self)->_rowHeightsCount = numberOfRows;
 
     row = first;
     if (_delegate != nil && [_delegate respondsToSelector: @selector
@@ -1708,8 +1736,11 @@ static CGFloat rowHeightAtIndex(NSTableView *self, NSInteger index) {
        FIXME: investigate whether _setSelectedRowIndexes: should do this check
        or not.
       */
+    // An empty selection regains row 0 once rows appear and empty selection is disallowed, unless columns are selected (macOS).
     if (selection != nil &&
-        ![selection isEqualToIndexSet: NS_EXTRA(NSTableView, self)->_selectedRowIndexes])
+        (![selection isEqualToIndexSet: NS_EXTRA(NSTableView, self)->_selectedRowIndexes] ||
+         ([selection count] == 0 && !NS_EXTRA(NSTableView, self)->_allowsEmptySelection && numberOfRows > 0 &&
+          [NS_EXTRA(NSTableView, self)->_selectedColumns count] == 0)))
         [self _setSelectedRowIndexes: selection];
 }
 
@@ -2040,7 +2071,8 @@ static void fillBackgroundRect(NSColor *color, NSRect rect) {
         fillBackgroundRect([rowColors objectAtIndex: 0], clipRect);
     } else {
         NSInteger numberOfRows = [self numberOfRows];
-        NSRange rangeOfRows = [self rowsInRect: clipRect];
+        // Integral: rowsInRect: skips a sliver under 1 pt, which painting must still cover
+        NSRange rangeOfRows = [self rowsInRect: NSIntegralRect(clipRect)];
         NSInteger i;
 
         for (i = rangeOfRows.location; i < NSMaxRange(rangeOfRows); i++) {
@@ -2104,7 +2136,8 @@ static void fillBackgroundRect(NSColor *color, NSRect rect) {
 
     if ((NS_EXTRA(NSTableView, self)->_gridStyleMask & NSTableViewSolidHorizontalGridLineMask) ==
         NSTableViewSolidHorizontalGridLineMask) {
-        NSRange rangeOfRows = [self rowsInRect: clipRect];
+        // Integral: rowsInRect: skips a sliver under 1 pt, which painting must still cover
+        NSRange rangeOfRows = [self rowsInRect: NSIntegralRect(clipRect)];
         n = rangeOfRows.location + rangeOfRows.length;
         y = -0.5;
         for (i = rangeOfRows.location; i < n; i++) {
@@ -2484,7 +2517,8 @@ static void fillBackgroundRect(NSColor *color, NSRect rect) {
     if (numberOfRows > 0) {
         [self highlightSelectionInClipRect: clipRect];
 
-        visibleRows = [self rowsInRect: clipRect];
+        // Integral: rowsInRect: skips a sliver under 1 pt, which painting must still cover
+        visibleRows = [self rowsInRect: NSIntegralRect(clipRect)];
         if (visibleRows.length > 0) {
             drawThisRow = visibleRows.location;
 
@@ -2498,7 +2532,7 @@ static void fillBackgroundRect(NSColor *color, NSRect rect) {
 
     if ([self _delegateMakesCellViews]) {
         // Views of rows that are no longer visible leave the table for the reuse queue
-        [self _recycleCellViewsOutsideRows: [self rowsInRect: [self visibleRect]]];
+        [self _recycleCellViewsOutsideRows: [self rowsInRect: NSIntegralRect([self visibleRect])]];
     } else if ([_delegate respondsToSelector: @selector(tableView:toolTipForCell:rect:tableColumn:row:mouseLocation:)]) {
         [self _updateToolTipAreas];
     }
@@ -3376,7 +3410,7 @@ static void fillBackgroundRect(NSColor *color, NSRect rect) {
 // Every visible cell of a cell-based table gets a tool tip area, which is
 // rebuilt when the visible cells change.
 - (void) _updateToolTipAreas {
-    NSRect visible = [self visibleRect];
+    NSRect visible = NSIntegralRect([self visibleRect]);
     NSRange rows = [self rowsInRect: visible], columns = [self columnsInRect: visible];
     CGFloat widths = 0;
 
@@ -3958,6 +3992,28 @@ static void markSubtreeNeedsDisplay(NSView *view) {
 
 - (void)_readPersistentTableColumns {
     NSUnimplementedMethod();
+}
+
+@end
+
+@implementation NSTableView (NSTableViewSwiftUISupport)
+
+// QUIRK: -_totalHeightOfTableView and -_styleData are sent by SwiftUI's outline list view (an NSOutlineView
+// subclass) to size itself, but are in no public header. The names are from runtime observation and the
+// meanings are inferred: the height of all rows, and an opaque style record. The height is the sum of the
+// row heights and the intercell spacing, which is what -rectOfRow: lays out; the style record is nil.
+// Test: tests/appkit-table-view-total-height.m
+- (CGFloat) _totalHeightOfTableView {
+    CGFloat height = 0.;
+    NSInteger rows = [self numberOfRows];
+
+    for (NSInteger i = 0; i < rows; i++)
+        height += rowHeightAtIndex(self, i) + _intercellSpacing.height;
+    return height;
+}
+
+- (id) _styleData {
+    return nil;
 }
 
 @end

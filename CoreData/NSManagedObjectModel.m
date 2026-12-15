@@ -17,10 +17,15 @@ COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
 IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. */
 #import <CoreData/NSEntityDescription.h>
+#import <CoreData/NSFetchRequest.h>
 #import <CoreData/NSManagedObjectModel.h>
 
+#import <Foundation/NSDictionary.h>
 #import <Foundation/NSKeyedUnarchiver.h>
+#import <Foundation/NSPredicate.h>
 #import <Foundation/NSRaise.h>
+#import <Foundation/NSString.h>
+#import <Foundation/NSURL.h>
 #import "NSEntityDescription-Private.h"
 #import "NSManagedObjectModel-Private.h"
 
@@ -139,6 +144,17 @@ static NSMutableSet *LiveModels;
 - initWithContentsOfURL: (NSURL *) url {
     [self dealloc];
 
+    if ([[url pathExtension] isEqualToString: @"momd"]) {
+        NSURL *versionInfoURL = [url URLByAppendingPathComponent: @"VersionInfo.plist"];
+        NSDictionary *versionInfo = [NSDictionary dictionaryWithContentsOfURL: versionInfoURL];
+        NSString *version = [versionInfo objectForKey: @"NSManagedObjectModel_CurrentVersionName"];
+        if (![version isKindOfClass: [NSString class]] || [version length] == 0 ||
+            ![version isEqualToString: [version lastPathComponent]] ||
+            [version isEqualToString: @"."] || [version isEqualToString: @".."])
+            return nil;
+        url = [url URLByAppendingPathComponent: [version stringByAppendingPathExtension: @"mom"]];
+    }
+
     NSData *data = [[NSData alloc] initWithContentsOfURL: url];
 
     if (data == nil) {
@@ -241,7 +257,11 @@ static NSMutableSet *LiveModels;
                                 substitutionVariables:
                                         (NSDictionary *) variables
 {
-    NSUnimplementedMethod();
+    NSFetchRequest *request = [[[self fetchRequestTemplateForName:name] copy] autorelease];
+    NSPredicate *predicate = [request predicate];
+    if (predicate)
+        [request setPredicate:[predicate predicateWithSubstitutionVariables:variables]];
+    return request;
 }
 
 - (void) setFetchRequestTemplate: (NSFetchRequest *) fetchRequest

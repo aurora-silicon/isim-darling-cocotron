@@ -186,6 +186,11 @@ static void destroyProxy(struct wl_proxy **proxy, uint32_t opcode) {
            (_level > kCGNormalWindowLevel && _level < kCGMainMenuWindowLevel);
 }
 
+// A modal dialog or sheet: the level of the Window Manager's modal classes.
+- (BOOL) isModalLevel {
+    return _level >= kCGModalPanelWindowLevel && _level < kCGMainMenuWindowLevel;
+}
+
 - (BOOL) isDocumentLike {
     return _role == CGSWaylandRoleToplevel && ![self isFloating];
 }
@@ -198,6 +203,9 @@ static void destroyProxy(struct wl_proxy **proxy, uint32_t opcode) {
 - (CGSWindowWayland *) windowToAttachTo: (BOOL) allowBar {
     CGSWindowWayland *bar = nil, *active = nil, *any = nil, *under = nil, *underActive = nil;
     BOOL popup = _level > kCGMainMenuWindowLevel;
+    // A modal dialog or sheet is in front of every window of the program, the floating ones too, so it belongs to
+    // the window the user works in whatever its kind, and not to a document window below a floating one.
+    BOOL modal = [self isModalLevel];
     NSArray *windows = [_waylandConnection copyAllWindows];
     for (CGSWindow *candidate in windows) {
         CGSWindowWayland *window = (CGSWindowWayland *) candidate;
@@ -212,7 +220,7 @@ static void destroyProxy(struct wl_proxy **proxy, uint32_t opcode) {
                 if (window->_activated)
                     underActive = window;
             }
-            if (![window isFloating]) {
+            if (![window isFloating] || (modal && ![window isModalLevel])) {
                 if (window->_activated)
                     active = window;
                 any = window;
@@ -1796,6 +1804,13 @@ static void noContentsAction(const void *bytes, size_t rowBytes, CGSize size, vo
                 if (window != self && !window->_ui && window->_role == CGSWaylandRoleToplevel)
                     [window updateLevelParent];
             [windows release];
+        } else if (![self isModalLevel]) {
+            // A modal dialog that was shown before the floating window it now belongs to gets that parent too.
+            NSArray *windows = [_waylandConnection copyAllWindows];
+            for (CGSWindowWayland *window in windows)
+                if (window != self && !window->_ui && window->_role == CGSWaylandRoleToplevel && [window isModalLevel])
+                    [window updateLevelParent];
+            [windows release];
         }
         // A toplevel is mapped by its first committed buffer. A window that a program draws into
         // shows its contents, or a blank window while it has drawn none; the others appear when
@@ -1906,6 +1921,9 @@ static void noContentsAction(const void *bytes, size_t rowBytes, CGSize size, vo
 
     if (!CGSizeEqualToSize(rect.size, _frame.size)) {
         _frame.size = rect.size;
+        // A window of a fixed size may be no other size than it is now: the limits follow the new size
+        if (_styleFlags & kCGSWindowStyleFixedSize)
+            [self applyToplevelStyle: kCGSWindowStyleFixedSize];
         [_surfaceObject windowResizedTo: rect.size];
         [self resizeContentsTo: rect.size];
     }
@@ -1991,6 +2009,11 @@ static void noContentsAction(const void *bytes, size_t rowBytes, CGSize size, vo
     // A window with a drawable surface (the GL layer draws to it, and its swaps attach the buffers) is presented by
     // that surface: a buffer of the window's drawn contents would replace what it drew
     if (_surfaceObject != nil)
+        return;
+    // A toplevel is mapped by its first committed buffer, so a window that was never ordered in (or was ordered out) is not presented: what it
+    // has drawn is shown when it is ordered in (-orderWindow:relativeTo: with kCGSOrderIn presents the contents). A window that is not shown
+    // stays off the screen, as it does on the X11 backend.
+    if (!_shown && !_ui)
         return;
     if (_waylandConnection->_shm == NULL || _surface == NULL || ![self ensureRole])
         return;

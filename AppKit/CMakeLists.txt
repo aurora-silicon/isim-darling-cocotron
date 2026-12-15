@@ -220,7 +220,7 @@ set(AppKit_sources
 	NSController/NSArrayController.m
 	NSController/NSTreeController.m
 	NSController/NSDictionaryController.m
-	NSController/NSControllerMarker.m
+	NSController/NSBindingSelectionMarker.m
 	NSController/NSUserDefaultsControllerProxy.m
 	NSController/NSObservationProxy.m
 	NSController/NSObjectController.m
@@ -256,6 +256,7 @@ set(AppKit_sources
 	NSGlassEffectView.m
 	NSMenu.subproj/NSCarbonMenuImpl.m
 
+	NSPathControlItem.m
 	NSPathControl.m
 	NSSound.m
 	NSMainThreadCall.m
@@ -323,6 +324,7 @@ set(AppKit_sources
 	UIFont.m
 	NSLocalizedUserInterface.m
 	NSProgressIndicator.m
+	NSPSMatrix.m
 	NSQuickDrawView.m
 	NSFontCollection.m
 	NSFontDescriptor.m
@@ -463,6 +465,7 @@ set(AppKit_sources
 	NSCandidateListTouchBarItem.m
 	NSTouchBarItem.m
 	NSTextContent.m
+	NSTintConfiguration.m
 	NSInspectorBarItemIdentifiers.m
 	NSSpeechSynthesizer.m
 	NSButtonTouchBarItem.m
@@ -490,6 +493,7 @@ set(AppKit_sources
 	NSCollectionViewGridLayout.m
 	NSCollectionViewCompositionalLayout.m
 
+	NSSharingCollaborationModeRestriction.m
 	NSSharingService.m
 	NSUserInterfaceCompressionOptions.m
 	NSPrivateFunctions.m
@@ -523,9 +527,12 @@ set(AppKit_sources
 	NSHaptics.m
 	NSDataAsset.m
 	NSSwitch.m
+	NSBackgroundExtensionView.m
+	NSStepperTouchBarItem.m
 	NSTextFinder.m
 	NSScrubber.m
 	NSScrubberItemView.m
+	NSScrubberLayoutAttributes.m
 	NSUserInterfaceItemIdentification.m
 )
 
